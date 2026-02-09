@@ -1,7 +1,6 @@
 flask
 librosa
-tflite-runtime
-matplotlib
+ai-edge-litert
 numpy<2.0.0
 pdfkit
 Werkzeug

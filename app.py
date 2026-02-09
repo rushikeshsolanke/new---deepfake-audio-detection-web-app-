@@ -2,12 +2,9 @@ import os
 import time
 import tempfile
 import librosa
-import librosa.display
 import numpy as np
-import matplotlib.pyplot as plt
+from PIL import Image
 from flask import Flask, request, render_template, redirect, url_for, session, flash, send_file, make_response
-# tensorflow and keras imports removed for TFLite/Vercel compatibility
-# load_img and img_to_array moved to where they are used or imported from tflite-compatible ways
 from werkzeug.security import generate_password_hash, check_password_hash
 from functools import wraps
 from datetime import datetime
@@ -15,10 +12,11 @@ import pdfkit
 import sqlite3
 from database import get_db_connection, init_db
 
+# Use ai_edge_litert for Python 3.12 compatibility
+import ai_edge_litert.interpreter as ai_litert
+
 # Initialize database on startup
 init_db()
-
-
 
 app = Flask(__name__,
             static_folder="static",
@@ -37,6 +35,79 @@ def login_required(f):
         return f(*args, **kwargs)
     return decorated_function
 
+class_names = ['Real','Fake']
+
+def create_spectrogram(file):
+    try:
+        ext = os.path.splitext(file.filename)[1]
+        with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as temp_file:
+            file.save(temp_file.name)
+            audio_file = temp_file.name
+
+        # Load audio and create melspectrogram
+        y, sr = librosa.load(audio_file)
+        ms = librosa.feature.melspectrogram(y=y, sr=sr)
+        log_ms = librosa.power_to_db(ms, ref=np.max)
+        
+        # Normalize to 0-255 for Image
+        log_ms_norm = (log_ms - log_ms.min()) / (log_ms.max() - log_ms.min())
+        log_ms_norm = (log_ms_norm * 255).astype(np.uint8)
+        
+        # Create image using Pillow (Grayscale to RGB)
+        img = Image.fromarray(log_ms_norm).convert('RGB')
+        img = img.resize((224, 224))
+        
+        # Save for UI visibility
+        spectrogram_path = os.path.join(app.static_folder, 'melspectrogram.png')
+        img.save(spectrogram_path)
+        
+        if os.path.exists(audio_file):
+            os.unlink(audio_file)
+            
+        return img
+    except Exception as e:
+        print(f"Error creating spectrogram: {e}")
+        raise  
+
+def get_tflite_interpreter():
+    model_path = os.path.join(os.path.dirname(__file__), 'saved_model', 'model.tflite')
+    interpreter = ai_litert.Interpreter(model_path=model_path)
+    interpreter.allocate_tensors()
+    return interpreter
+
+def predictions(image_data, interpreter=None):
+    if interpreter is None:
+        interpreter = get_tflite_interpreter()
+
+    input_details = interpreter.get_input_details()
+    output_details = interpreter.get_output_details()
+
+    img_array = np.array(image_data).astype('float32') / 255.0
+    img_batch = np.expand_dims(img_array, axis=0)
+
+    interpreter.set_tensor(input_details[0]['index'], img_batch)
+    interpreter.invoke()
+    
+    prediction = interpreter.get_tensor(output_details[0]['index'])
+    class_label = np.argmax(prediction)
+    return class_label, prediction
+
+@app.route('/favicon.ico')
+def favicon():
+    return send_file(os.path.join(app.static_folder, 'assets', 'img', 'download.png'), mimetype='image/png')
+
+@app.route("/")
+@app.route("/home", methods=["GET", "POST"])
+def home():
+        return render_template("home.html")
+
+@app.route("/about")
+def about():
+    return render_template("about.html")
+
+@app.route("/features")
+def features():
+    return render_template("features.html")
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
@@ -48,7 +119,6 @@ def login():
         conn.close()
         if user and check_password_hash(user['password'], password):
             session['username'] = username
-           
             return redirect(url_for("home"))
         flash('Invalid username or password', 'danger')
     return render_template("login.html")
@@ -80,107 +150,12 @@ def register():
         conn.close()
     return render_template("registration.html")
 
-
 @app.route("/logout")
 @login_required
 def logout():
     session.pop('username', None)
     flash('You have been logged out.', 'success')
     return redirect(url_for("login"))
-
-class_names = ['Real','Fake']
-def create_spectrogram(file):
-    # Save the uploaded file to a temporary location
-    try:
-        # Get extension from filename
-        ext = os.path.splitext(file.filename)[1]
-        
-        with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as temp_file:
-            file.save(temp_file.name)
-            audio_file = temp_file.name
-
-        fig = plt.figure()
-        ax = fig.add_subplot(1, 1, 1)
-
-        fig.subplots_adjust(left=0, right=1, bottom=0, top=1)
-
-        y, sr = librosa.load(audio_file)
-        ms = librosa.feature.melspectrogram(y=y, sr=sr)
-        log_ms = librosa.power_to_db(ms, ref=np.max)
-        librosa.display.specshow(log_ms, sr=sr)
-        
-        # Use absolute path for saving
-        spectrogram_path = os.path.join(app.static_folder, 'melspectrogram.png')
-        plt.savefig(spectrogram_path)
-        plt.close(fig)
-        
-        from PIL import Image
-        img = Image.open(spectrogram_path).convert('RGB')
-        img = img.resize((224, 224))
-        
-        # Clean up temp file
-        if os.path.exists(audio_file):
-            os.unlink(audio_file)
-            
-        return img
-    except Exception as e:
-        print(f"Error creating spectrogram: {e}")
-        raise  
-
-
-try:
-    # Try to use tflite_runtime first (lighter for deployment)
-    import tflite_runtime.interpreter as tflite
-except ImportError:
-    # Fallback to full tensorflow (for local development)
-    from tensorflow import lite as tflite
-
-import numpy as np
-
-# Load TFLite model at startup if possible (in a real server environment)
-# But here we load it in the route for consistency with previous setup
-def get_tflite_interpreter():
-    model_path = os.path.join(os.path.dirname(__file__), 'saved_model', 'model.tflite')
-    interpreter = tflite.Interpreter(model_path=model_path)
-    interpreter.allocate_tensors()
-    return interpreter
-
-def predictions(image_data, interpreter=None):
-    if interpreter is None:
-        interpreter = get_tflite_interpreter()
-
-    input_details = interpreter.get_input_details()
-    output_details = interpreter.get_output_details()
-
-    img_array = np.array(image_data).astype('float32') / 255.0
-    img_batch = np.expand_dims(img_array, axis=0)
-
-    interpreter.set_tensor(input_details[0]['index'], img_batch)
-    interpreter.invoke()
-    
-    prediction = interpreter.get_tensor(output_details[0]['index'])
-    class_label = np.argmax(prediction)
-    return class_label, prediction
-
-@app.route('/favicon.ico')
-def favicon():
-    return send_file(os.path.join(app.static_folder, 'assets', 'img', 'download.png'), mimetype='image/png')
-
-@app.route("/")
-@app.route("/home", methods=["GET", "POST"])
-def home():
-        return render_template("home.html")
-
-    
-@app.route("/about")
-def about():
-    return render_template("about.html")
-
-@app.route("/features")
-def features():
-    return render_template("features.html")
-
-
 
 @app.route("/download_report", methods=["POST"])
 @login_required
@@ -194,18 +169,15 @@ def download_report():
     
     rendered = render_template("download_report.html", detection_message=detection_message, percentage=percentage, fake_percentage=fake_percentage, execution_time=execution_time, audio_path=audio_path, today_date=today_date)
     
-    # Convert the rendered HTML to a PDF
     pdf = pdfkit.from_string(rendered, False, configuration=config)
     response = make_response(pdf)
     response.headers['Content-Type'] = 'application/pdf'
     response.headers['Content-Disposition'] = 'attachment; filename=report.pdf'
     return response
 
-
 @app.route("/upload", methods=["GET", "POST"])
 @login_required
 def upload():
-    # TFLite interpreter is created on-demand in predictions() or here
     try:
         interpreter = get_tflite_interpreter()
     except Exception as e:
@@ -214,23 +186,17 @@ def upload():
         return render_template("audio_upload.html")
 
     if request.method == "POST":
-        # Handle wav or mp3 file upload
         file = request.files.get("audio_file")
         if file and file.filename and (file.filename.lower().endswith(".wav") or file.filename.lower().endswith(".mp3")):
             try:
                 print('file uploaded')
                 start_time = time.time()
                 spec = create_spectrogram(file)
-                print('spec created')
                 
                 class_label, prediction = predictions(spec, interpreter)
-                print(f"Result: {class_names[class_label]}")
                 
-                # Calculate percentages
                 real_prob = prediction[0][0] * 100
                 fake_prob = prediction[0][1] * 100
-                
-                # We want to show the confidence of the detected class
                 confidence = prediction[0][class_label] * 100
                 
                 detection_message = f"Detection Result: {class_names[class_label]}"
@@ -243,11 +209,10 @@ def upload():
                 return render_template("audio_Result.html", 
                                      detection_message=detection_message, 
                                      percentage=percentage, 
-                                     fake_percentage=fake_percentage, # Pass explicit fake %
+                                     fake_percentage=fake_percentage,
                                      execution_time=execution_time, 
                                      audio_path=file.filename)
             except Exception as e:
-                print(f"Error processing audio: {e}")
                 import traceback
                 traceback.print_exc()
                 flash(f'Error processing audio file: {str(e)}', 'danger')
@@ -257,7 +222,6 @@ def upload():
         return render_template("audio_upload.html")
 
     return render_template("audio_upload.html")
-
 
 if __name__ == "__main__":
     app.run(host='0.0.0.0', port=5000, debug=True)

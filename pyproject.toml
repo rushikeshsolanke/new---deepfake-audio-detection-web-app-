@@ -5,8 +5,7 @@ requires-python = "==3.12.*"
 dependencies = [
     "flask",
     "librosa",
-    "tflite-runtime",
-    "matplotlib",
+    "ai-edge-litert",
     "numpy<2.0.0",
     "pdfkit",
     "Werkzeug",
