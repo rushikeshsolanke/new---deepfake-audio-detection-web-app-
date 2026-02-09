@@ -1,7 +1,7 @@
 flask
-librosa
 ai-edge-litert
 numpy<2.0.0
 pdfkit
 Werkzeug
 Pillow
+pydub

@@ -1,9 +1,8 @@
 import os
 import time
-import tempfile
-import librosa
 import numpy as np
 from PIL import Image
+from pydub import AudioSegment
 from flask import Flask, request, render_template, redirect, url_for, session, flash, send_file, make_response
 from werkzeug.security import generate_password_hash, check_password_hash
 from functools import wraps
@@ -39,34 +38,50 @@ class_names = ['Real','Fake']
 
 def create_spectrogram(file):
     try:
-        ext = os.path.splitext(file.filename)[1]
-        with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as temp_file:
-            file.save(temp_file.name)
-            audio_file = temp_file.name
+        # Load audio using pydub
+        ext = os.path.splitext(file.filename)[1].lower()[1:]
+        audio = AudioSegment.from_file(file, format=ext)
+        
+        # Standardize: Mono, 22050Hz
+        audio = audio.set_frame_rate(22050).set_channels(1)
+        samples = np.array(audio.get_array_of_samples()).astype(np.float32)
 
-        # Load audio and create melspectrogram
-        y, sr = librosa.load(audio_file)
-        ms = librosa.feature.melspectrogram(y=y, sr=sr)
-        log_ms = librosa.power_to_db(ms, ref=np.max)
+        # Basic Spectrogram using FFT
+        window_size = 1024
+        stride = 512
+        spectrogram = []
+        for i in range(0, len(samples) - window_size, stride):
+            window = samples[i:i+window_size] * np.hanning(window_size)
+            fft_res = np.abs(np.fft.rfft(window))
+            spectrogram.append(fft_res)
+            
+        spec_array = np.array(spectrogram).T
         
-        # Normalize to 0-255 for Image
-        log_ms_norm = (log_ms - log_ms.min()) / (log_ms.max() - log_ms.min())
-        log_ms_norm = (log_ms_norm * 255).astype(np.uint8)
+        # Log scaling
+        log_spec = 10 * np.log10(np.maximum(spec_array, 1e-10))
         
-        # Create image using Pillow (Grayscale to RGB)
-        img = Image.fromarray(log_ms_norm).convert('RGB')
+        # Normalize to 0-255
+        spec_min, spec_max = log_spec.min(), log_spec.max()
+        if spec_max > spec_min:
+            log_spec_norm = (log_spec - spec_min) / (spec_max - spec_min)
+        else:
+            log_spec_norm = np.zeros_like(log_spec)
+        
+        log_spec_norm = (log_spec_norm * 255).astype(np.uint8)
+        
+        # Create image and resize
+        img = Image.fromarray(log_spec_norm).convert('RGB')
         img = img.resize((224, 224))
         
         # Save for UI visibility
         spectrogram_path = os.path.join(app.static_folder, 'melspectrogram.png')
         img.save(spectrogram_path)
-        
-        if os.path.exists(audio_file):
-            os.unlink(audio_file)
             
         return img
     except Exception as e:
         print(f"Error creating spectrogram: {e}")
+        import traceback
+        traceback.print_exc()
         raise  
 
 def get_tflite_interpreter():
