@@ -1,10 +1,8 @@
 flask
 librosa
-tensorflow-cpu
-tf-keras
+tflite-runtime
 matplotlib
-Keras-Preprocessing>=1.1.2
 numpy<2.0.0
 pdfkit
-pandas
 Werkzeug
+Pillow

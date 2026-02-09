@@ -1,0 +1,25 @@
+# Exclude local database and binary files
+users.db
+audio_files/
+static/assets/img/Rushi.jpeg
+static/assets/img/*.wav
+*.pdf
+.git/
+__pycache__/
+*.pyc
+*.pyo
+venv/
+ENV/
+.env
+debug_model.py
+README.md
+Readme.md
+.devcontainer/
+.vscode/
+.agent/
+.agent_logs/
+memory/
+knowledge/
+brain/
+*.log
+static/melspectrogram.png

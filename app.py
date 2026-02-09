@@ -6,13 +6,8 @@ import librosa.display
 import numpy as np
 import matplotlib.pyplot as plt
 from flask import Flask, request, render_template, redirect, url_for, session, flash, send_file, make_response
-try:
-    import tf_keras as keras
-    from tf_keras.preprocessing.image import load_img, img_to_array
-except ImportError:
-    from tensorflow import keras
-    from keras.preprocessing.image import load_img, img_to_array
-from tensorflow.keras.models import load_model
+# tensorflow and keras imports removed for TFLite/Vercel compatibility
+# load_img and img_to_array moved to where they are used or imported from tflite-compatible ways
 from werkzeug.security import generate_password_hash, check_password_hash
 from functools import wraps
 from datetime import datetime
@@ -119,27 +114,51 @@ def create_spectrogram(file):
         plt.savefig(spectrogram_path)
         plt.close(fig)
         
-        image_data = load_img(spectrogram_path, target_size=(224, 224))
+        from PIL import Image
+        img = Image.open(spectrogram_path).convert('RGB')
+        img = img.resize((224, 224))
         
         # Clean up temp file
         if os.path.exists(audio_file):
             os.unlink(audio_file)
             
-        return image_data
+        return img
     except Exception as e:
         print(f"Error creating spectrogram: {e}")
         raise  
 
 
-# Model will be loaded in the upload route
+try:
+    # Try to use tflite_runtime first (lighter for deployment)
+    import tflite_runtime.interpreter as tflite
+except ImportError:
+    # Fallback to full tensorflow (for local development)
+    from tensorflow import lite as tflite
 
+import numpy as np
 
-def predictions(image_data, loaded_model):
-    img_array = np.array(image_data)
-    img_array1 = img_array / 255.0
-    img_batch = np.expand_dims(img_array1, axis=0)
+# Load TFLite model at startup if possible (in a real server environment)
+# But here we load it in the route for consistency with previous setup
+def get_tflite_interpreter():
+    model_path = os.path.join(os.path.dirname(__file__), 'saved_model', 'model.tflite')
+    interpreter = tflite.Interpreter(model_path=model_path)
+    interpreter.allocate_tensors()
+    return interpreter
+
+def predictions(image_data, interpreter=None):
+    if interpreter is None:
+        interpreter = get_tflite_interpreter()
+
+    input_details = interpreter.get_input_details()
+    output_details = interpreter.get_output_details()
+
+    img_array = np.array(image_data).astype('float32') / 255.0
+    img_batch = np.expand_dims(img_array, axis=0)
+
+    interpreter.set_tensor(input_details[0]['index'], img_batch)
+    interpreter.invoke()
     
-    prediction = loaded_model.predict(img_batch)
+    prediction = interpreter.get_tensor(output_details[0]['index'])
     class_label = np.argmax(prediction)
     return class_label, prediction
 
@@ -186,18 +205,12 @@ def download_report():
 @app.route("/upload", methods=["GET", "POST"])
 @login_required
 def upload():
-    # Load model on demand to ensure we catch any errors directly
+    # TFLite interpreter is created on-demand in predictions() or here
     try:
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        model_path = os.path.join(base_dir, 'saved_model', 'model')
-        if not os.path.exists(model_path):
-             flash(f'Model folder not found at: {model_path}', 'danger')
-             return render_template("audio_upload.html")
-             
-        model = keras.models.load_model(model_path)
+        interpreter = get_tflite_interpreter()
     except Exception as e:
-        print(f"Error loading model: {e}")
-        flash(f'Error loading model: {str(e)}', 'danger')
+        print(f"Error initializing TFLite: {e}")
+        flash(f'Error initializing engine: {str(e)}', 'danger')
         return render_template("audio_upload.html")
 
     if request.method == "POST":
@@ -210,7 +223,7 @@ def upload():
                 spec = create_spectrogram(file)
                 print('spec created')
                 
-                class_label, prediction = predictions(spec, model)
+                class_label, prediction = predictions(spec, interpreter)
                 print(f"Result: {class_names[class_label]}")
                 
                 # Calculate percentages
