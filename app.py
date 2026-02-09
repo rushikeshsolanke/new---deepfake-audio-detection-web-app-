@@ -14,6 +14,8 @@ from database import get_db_connection, init_db
 # Use ai_edge_litert for Python 3.12 compatibility
 import ai_edge_litert.interpreter as ai_litert
 
+import tempfile
+
 # Initialize database on startup
 init_db()
 
@@ -21,9 +23,6 @@ app = Flask(__name__,
             static_folder="static",
             template_folder="templates")
 app.secret_key ="deepfake"
-
-path_to_wkhtmltopdf = os.path.join(app.static_folder, 'wkhtmltopdf.exe')
-config = pdfkit.configuration(wkhtmltopdf=path_to_wkhtmltopdf)
 
 def login_required(f):
     @wraps(f)
@@ -73,8 +72,8 @@ def create_spectrogram(file):
         img = Image.fromarray(log_spec_norm).convert('RGB')
         img = img.resize((224, 224))
         
-        # Save for UI visibility
-        spectrogram_path = os.path.join(app.static_folder, 'melspectrogram.png')
+        # Save to /tmp for Vercel compatibility
+        spectrogram_path = os.path.join(tempfile.gettempdir(), 'melspectrogram.png')
         img.save(spectrogram_path)
             
         return img
@@ -106,6 +105,13 @@ def predictions(image_data, interpreter=None):
     prediction = interpreter.get_tensor(output_details[0]['index'])
     class_label = np.argmax(prediction)
     return class_label, prediction
+
+@app.route('/get_spectrogram')
+def get_spectrogram():
+    spectrogram_path = os.path.join(tempfile.gettempdir(), 'melspectrogram.png')
+    if os.path.exists(spectrogram_path):
+        return send_file(spectrogram_path, mimetype='image/png')
+    return "No spectrogram found", 404
 
 @app.route('/favicon.ico')
 def favicon():
@@ -175,20 +181,26 @@ def logout():
 @app.route("/download_report", methods=["POST"])
 @login_required
 def download_report():
-    detection_message = request.form['detection_message']
-    percentage = request.form['percentage']
-    fake_percentage = request.form.get('fake_percentage', 'N/A')
-    execution_time = request.form['execution_time']
-    audio_path = request.form['audio_path']
-    today_date = datetime.today().strftime('%Y-%m-%d')
-    
-    rendered = render_template("download_report.html", detection_message=detection_message, percentage=percentage, fake_percentage=fake_percentage, execution_time=execution_time, audio_path=audio_path, today_date=today_date)
-    
-    pdf = pdfkit.from_string(rendered, False, configuration=config)
-    response = make_response(pdf)
-    response.headers['Content-Type'] = 'application/pdf'
-    response.headers['Content-Disposition'] = 'attachment; filename=report.pdf'
-    return response
+    try:
+        detection_message = request.form['detection_message']
+        percentage = request.form['percentage']
+        fake_percentage = request.form.get('fake_percentage', 'N/A')
+        execution_time = request.form['execution_time']
+        audio_path = request.form['audio_path']
+        today_date = datetime.today().strftime('%Y-%m-%d')
+        
+        rendered = render_template("download_report.html", detection_message=detection_message, percentage=percentage, fake_percentage=fake_percentage, execution_time=execution_time, audio_path=audio_path, today_date=today_date)
+        
+        # In cloud environments, wkhtmltopdf is often missing. We wrap it in try-except.
+        pdf = pdfkit.from_string(rendered, False)
+        response = make_response(pdf)
+        response.headers['Content-Type'] = 'application/pdf'
+        response.headers['Content-Disposition'] = 'attachment; filename=report.pdf'
+        return response
+    except Exception as e:
+        print(f"PDF Error: {e}")
+        flash("PDF generation is not available in the cloud. Please take a screenshot of your result.", "info")
+        return redirect(url_for('home'))
 
 @app.route("/upload", methods=["GET", "POST"])
 @login_required
