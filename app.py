@@ -6,9 +6,13 @@ import librosa.display
 import numpy as np
 import matplotlib.pyplot as plt
 from flask import Flask, request, render_template, redirect, url_for, session, flash, send_file, make_response
-from tensorflow import keras
+try:
+    import tf_keras as keras
+    from tf_keras.preprocessing.image import load_img, img_to_array
+except ImportError:
+    from tensorflow import keras
+    from keras.preprocessing.image import load_img, img_to_array
 from tensorflow.keras.models import load_model
-from keras.preprocessing.image import load_img, img_to_array
 from werkzeug.security import generate_password_hash, check_password_hash
 from functools import wraps
 from datetime import datetime

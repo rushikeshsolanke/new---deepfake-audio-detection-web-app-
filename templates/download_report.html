@@ -307,7 +307,7 @@
                 <div class="meta-item">
                     <div class="meta-label">Deepfake Probability
                         {% if fake_percentage and fake_percentage != 'N/A' %}
-                            <div class="meta-value" style="color: {% if fake_percentage|float > 50 %}red{% else %}green{% endif %}">{{fake_percentage}}%</div>
+
                         {% else %}
                             <div class="meta-value">N/A</div>
                         {% endif %}
