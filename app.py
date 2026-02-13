@@ -96,10 +96,10 @@ def predictions(image_data, interpreter=None):
     input_details = interpreter.get_input_details()
     output_details = interpreter.get_output_details()
 
-    img_array = np.array(image_data).astype('float32') / 255.0
-    img_batch = np.expand_dims(img_array, axis=0)
+    img_array = np.array(image_data.convert('RGB')).astype('float32') / 255.0
+    img_input = np.expand_dims(img_array, axis=0)
 
-    interpreter.set_tensor(input_details[0]['index'], img_batch)
+    interpreter.set_tensor(input_details[0]['index'], img_input)
     interpreter.invoke()
     
     prediction = interpreter.get_tensor(output_details[0]['index'])
